@@ -22,3 +22,11 @@ Query: [`00_warmup.sql`](00_warmup.sql)
 Of 99,441 orders, 95,815 (96.35%) went through every stage to a review. The biggest drop is approval to carrier (1,637 orders, 1.6% of approved orders): 62% were canceled or unavailable, and 615 sat in invoiced or processing across the whole period. Median times: 0.34 hours to approve, 1.85 days to reach the carrier, 7.10 days to deliver and 2.02 days from delivery to review.
 
 Query: [`01_fulfilment_funnel.sql`](01_fulfilment_funnel.sql)
+
+## Q2: Repeat purchase vs first-order experience
+
+**Question:** Do customers whose first order arrived late, or who left a low review, come back less often?
+
+Late first deliveries went with slightly fewer returns in every version: 2.50% vs 3.04% overall, and 2.22% vs 2.66% with a fixed 126-day window, so every customer has the same time to come back. The gap is under half a point and borderline once follow-up time is fixed: at most a weak factor. The review score shows almost no link (2.83% for 1–2 stars vs 3.03% for 4–5).
+
+Query: [`02_repeat_purchase.sql`](02_repeat_purchase.sql)
