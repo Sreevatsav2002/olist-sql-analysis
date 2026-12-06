@@ -57,7 +57,11 @@
 -- Mar 2018 (up to 19.1% in Mar 2018), so late customers mostly had more follow-up time,
 -- not less. Other possible reasons for fewer returns: how long delivery took against
 -- how long it needed to, and product quality or damage (only visible through the review).
+-- HOW TO RUN: run the CREATE VIEW statement first (it saves first_orders in the
+-- database), then run any query below it on its own (Cmd+Enter on the query in DBeaver).
+-- To change the window, edit n_days in max_cutoff and rerun the CREATE VIEW.
 -- ============================================================
+CREATE OR REPLACE VIEW first_orders AS
 WITH cus_ord AS (
 -- cus_ord: delivered orders with a delivery date, joined to customers to get
 -- customer_unique_id. Filtered here, before the window functions.
@@ -116,8 +120,8 @@ max_cutoff AS (
 		(SELECT MAX(order_purchase_timestamp) FROM ranked) - n_days * INTERVAL '1 day' AS cutoff
 	FROM (SELECT 126 AS n_days) AS params
 ),
-first_orders AS(
--- first_orders: one row per customer, describing their first delivered order, with its
+first_order_rows AS(
+-- first_order_rows: one row per customer, describing their first delivered order, with its
 -- latest review score and group, a late flag, the came-back flag (next_ord), days to
 -- the next order and the fixed-window flag (returned).
 	SELECT customer_unique_id,
@@ -132,12 +136,12 @@ first_orders AS(
 			WHEN review_score IN (4,5) THEN 'high'
 			ELSE 'no review'
 		END AS review_bucket,
--- late_flag1 (kept for comparison): full timestamp comparison, 7,603 late. Same-day
+-- late_flag1 (for comparison only): full timestamp comparison, 7,603 late. Same-day
 -- delivery counts as late because estimated dates are at midnight.
---		CASE WHEN order_delivered_customer_date > order_estimated_delivery_date
---			THEN 1
---			ELSE 0
---		END AS late_flag1,
+		CASE WHEN order_delivered_customer_date > order_estimated_delivery_date
+			THEN 1
+			ELSE 0
+		END AS late_flag1,
 -- late_flag: date-part comparison, 6,354 late. Same-day delivery counts as on time.
 		CASE WHEN CAST(order_delivered_customer_date AS DATE) > CAST(order_estimated_delivery_date AS DATE)
 			THEN 1
@@ -152,12 +156,17 @@ first_orders AS(
 -- days_to_nxt_ord: days from first to next order; NULL for customers who never came back.
 		EXTRACT(EPOCH FROM (next_purchase - order_purchase_timestamp)) / 86400.0 AS days_to_nxt_ord,
 -- returned = 1 if the next order came within n_days; NULL (no next order) gives 0.
--- Only meaningful for first orders before the cutoff, so filter on that when using it.
+-- Only meaningful for first orders inside the window, so filter on in_window.
 		CASE
 			WHEN EXTRACT(EPOCH FROM (next_purchase - order_purchase_timestamp)) / 86400.0
 				<= (SELECT n_days FROM max_cutoff) THEN 1
 			ELSE 0
-		END AS returned
+		END AS returned,
+-- in_window = 1 when the first order is old enough for a full n_days of follow-up.
+		CASE
+			WHEN order_purchase_timestamp < (SELECT cutoff FROM max_cutoff) THEN 1
+			ELSE 0
+		END AS in_window
 -- LEFT JOIN so first orders with no review stay in (616). rn = 1 is filtered inside
 -- the subquery, before the join, so unmatched orders are not dropped.
 	FROM ranked
@@ -170,50 +179,61 @@ first_orders AS(
 -- one row per customer: their first order only
 	WHERE order_num = 1
 )
--- Main result: late vs on time with the fixed window (run with n_days = 126 and 29).
+SELECT * FROM first_order_rows;
+
+-- Main result: late vs on time with the fixed window (rerun the view with n_days = 126 and 29).
 -- 126: on time 62,495, 2.66%; late 5,219, 2.22%. 29: on time 81,070, 1.58%; late 5,961, 1.48%.
 SELECT
 	late_flag,
 	COUNT(DISTINCT customer_unique_id) AS customers,
 	AVG(returned) AS returned_rate
 FROM first_orders
-WHERE order_purchase_timestamp < (SELECT cutoff FROM max_cutoff)
+WHERE in_window = 1
 GROUP BY late_flag
-ORDER BY late_flag
+ORDER BY late_flag;
 
--- Other checks: swap one of these in for the main SELECT above (each needs the CTEs).
---
--- Customers with a delivered first order: 93,350 (warm-up 93,358 minus 8 delivered
--- orders without a delivery date).
---SELECT COUNT(DISTINCT customer_unique_id) FROM cus_ord
---
--- Late by timestamp vs by date: 7,603 vs 6,354 (uncomment late_flag1 first).
---SELECT SUM(late_flag1), SUM(late_flag) FROM first_orders
---
+-- Check: customers with a delivered first order: 93,350 (warm-up 93,358 minus 8
+-- delivered orders without a delivery date).
+SELECT COUNT(DISTINCT customer_unique_id) AS customers FROM first_orders;
+
+-- Check: late by timestamp vs by date: 7,603 vs 6,354.
+SELECT SUM(late_flag1) AS late_by_timestamp, SUM(late_flag) AS late_by_date FROM first_orders;
+
 -- Review scores of first orders: 1: 9,082; 2: 2,832; 3: 7,666; 4: 18,360; 5: 54,794;
--- no review: 616.
---SELECT review_score, COUNT(*) FROM first_orders GROUP BY review_score ORDER BY review_score
---
+-- no review (NULL): 616.
+SELECT review_score, COUNT(*) AS customers FROM first_orders GROUP BY review_score ORDER BY review_score;
+
 -- Late vs on time, all customers (no window): on time 86,996, 3.04%; late 6,354, 2.50%.
---SELECT late_flag, COUNT(DISTINCT customer_unique_id), AVG(next_ord) FROM first_orders GROUP BY late_flag
---
+SELECT
+	late_flag,
+	COUNT(DISTINCT customer_unique_id) AS customers,
+	AVG(next_ord) AS came_back_rate
+FROM first_orders
+GROUP BY late_flag
+ORDER BY late_flag;
+
 -- Return rate by review group: low 11,914, 2.83%; neutral 7,666, 2.92%; high 73,154,
 -- 3.03%; no review 616, 3.57% (about 22 returners, too small to read).
---SELECT review_bucket, AVG(next_ord), COUNT(*) FROM first_orders GROUP BY review_bucket
---
+SELECT
+	review_bucket,
+	COUNT(*) AS customers,
+	AVG(next_ord) AS came_back_rate
+FROM first_orders
+GROUP BY review_bucket;
+
 -- Time check, late share by first-order month: about 3-4% most months, high Nov 2017 to
 -- Mar 2018 (12.5%, 7.5%, 5.8%, 14.2%, 19.1%).
---SELECT
---	DATE_TRUNC('month', order_purchase_timestamp) AS first_month,
---	COUNT(customer_unique_id) AS customers,
---	AVG(late_flag) AS late_share
---FROM first_orders
---GROUP BY DATE_TRUNC('month', order_purchase_timestamp)
---ORDER BY DATE_TRUNC('month', order_purchase_timestamp)
---
+SELECT
+	DATE_TRUNC('month', order_purchase_timestamp) AS first_month,
+	COUNT(customer_unique_id) AS customers,
+	AVG(late_flag) AS late_share
+FROM first_orders
+GROUP BY DATE_TRUNC('month', order_purchase_timestamp)
+ORDER BY DATE_TRUNC('month', order_purchase_timestamp);
+
 -- Days from first to next order (returners only; NULLs are ignored): 29 / 126 / 246.
---SELECT
---	PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY days_to_nxt_ord) AS tile50,
---	PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY days_to_nxt_ord) AS tile75,
---	PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY days_to_nxt_ord) AS tile90
---FROM first_orders
+SELECT
+	PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY days_to_nxt_ord) AS tile50,
+	PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY days_to_nxt_ord) AS tile75,
+	PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY days_to_nxt_ord) AS tile90
+FROM first_orders;
